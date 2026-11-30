@@ -9,10 +9,11 @@ namespace BedrockSvrLog;
 
 class Program
 {
-    public const string Version = "0.2i";
+    public const string Version = "0.2j";
     public const string Title = "Bedrock Server Log Tool Wrapper";
 
     public static string bedrockServerFolderLocation = @"..\";
+    public static bool isLinux = OperatingSystem.IsLinux();
     public static string dbSource = "Data Source=app.db";
 
     public const string LogFolder = "logs";
@@ -44,7 +45,7 @@ class Program
         MyAppDbContext.Database.EnsureCreated();
 
         // Calcualte the acutual folder on the drive
-        bedrockServerFolderLocation = Path.GetFullPath(bedrockServerFolderLocation);
+        bedrockServerFolderLocation = Path.GetFullPath(isLinux ? bedrockServerFolderLocation.Replace('\\', '/') : bedrockServerFolderLocation);
 
         var _worldRepo = new WorldRepository(MyAppDbContext);
         var _userRepo = new UserRepository(MyAppDbContext);
@@ -88,7 +89,7 @@ class Program
             var psi = new ProcessStartInfo
             {
                 WorkingDirectory = bedrockServerFolderLocation,
-                FileName = "bedrock_server.exe",
+                FileName = isLinux ? "bedrock_server" : "bedrock_server.exe",
                 RedirectStandardOutput = true,
                 RedirectStandardError = true,
                 RedirectStandardInput = true,
