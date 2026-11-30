@@ -38,14 +38,16 @@ class Program
     private const string SplashText = $"\t{Title} Version {Version}\n\tBy Daniel Lopez.";
     static async Task Main(string[] args)
     {
+        isLinux = OperatingSystem.IsLinux();
+        bedrockServerFolderLocation = Path.GetFullPath(
+            isLinux ? bedrockServerFolderLocation.Replace('\\', '/') : bedrockServerFolderLocation);
+        await UpdateHelper.CheckForUpdatesAsync(bedrockServerFolderLocation);
+
         var optionsBuilder = new DbContextOptionsBuilder<AppDbContext>();
         optionsBuilder.UseSqlite(dbSource);
         MyAppDbContext = new AppDbContext(optionsBuilder.Options);
 
         MyAppDbContext.Database.EnsureCreated();
-
-        // Calcualte the acutual folder on the drive
-        bedrockServerFolderLocation = Path.GetFullPath(isLinux ? bedrockServerFolderLocation.Replace('\\', '/') : bedrockServerFolderLocation);
 
         var _worldRepo = new WorldRepository(MyAppDbContext);
         var _userRepo = new UserRepository(MyAppDbContext);

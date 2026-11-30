@@ -1,22 +1,19 @@
 using System.IO.Compression;
 using System.Text.Json;
 
-namespace BedrockServerUpdater;
+namespace BedrockSvrLog.Helpers;
 
 internal static class Config
 {
     public static readonly bool IsLinux = OperatingSystem.IsLinux();
     public static readonly bool IsWindows = OperatingSystem.IsWindows();
     public const string DownloadFile = "bedrock-server.zip";
-    public static readonly string TempFolder = IsLinux ? "./temp" : @".\temp";
-    public static readonly string ServerFolder = IsLinux ? "./server" : @".\server";
-    public static readonly string VersionFile = Path.Combine(ServerFolder, "version.ini");
     public static readonly string Platform = IsLinux ? "linux" : "windows";
 }
 
 internal sealed record UpdateInfo(string DownloadUrl, string FileName);
 
-internal static class Program
+public static class UpdateHelper
 {
     private const string DownloadsJsonUrl =
         "https://raw.githubusercontent.com/kittizz/bedrock-server-downloads/main/bedrock-server-downloads.json";
@@ -31,20 +28,26 @@ internal static class Program
         "allowlist.json"
     };
 
-    private static async Task Main()
+    public static async Task CheckForUpdatesAsync(string serverFolder)
     {
-        PrintWelcome();
-
         if (!Config.IsLinux && !Config.IsWindows)
         {
             Console.WriteLine("Unsupported operating system.");
             return;
         }
 
+        serverFolder = Path.GetFullPath(serverFolder);
+        string tempFolder = Path.Combine(
+            Path.GetTempPath(),
+            "BedrockSvrLog",
+            $"update-{Guid.NewGuid():N}");
+
+        PrintWelcome(serverFolder, tempFolder);
+
         try
         {
-            Directory.CreateDirectory(Config.ServerFolder);
-            ResetTempFolder();
+            Directory.CreateDirectory(serverFolder);
+            Directory.CreateDirectory(tempFolder);
 
             UpdateInfo? update = await GetLatestUpdateAsync();
             if (update is null)
@@ -53,12 +56,12 @@ internal static class Program
                 return;
             }
 
-            string currentVersion = ReadInstalledVersion();
+            string currentVersion = ReadInstalledVersion(serverFolder);
+            bool isFirstRun = string.IsNullOrEmpty(currentVersion);
             Console.WriteLine($"> Current version: {currentVersion}");
             Console.WriteLine($"> Latest version: {update.FileName}");
 
-            if (!string.IsNullOrEmpty(currentVersion) &&
-                currentVersion == update.FileName)
+            if (!isFirstRun && currentVersion == update.FileName)
             {
                 Console.WriteLine("> Update needed: False");
                 Console.WriteLine(new string('-', 80));
@@ -68,20 +71,28 @@ internal static class Program
             Console.WriteLine("> Update needed: True");
             Console.WriteLine(new string('-', 80));
 
-            string zipPath = Path.Combine(Config.TempFolder, Config.DownloadFile);
+            string zipPath = Path.Combine(tempFolder, Config.DownloadFile);
             await DownloadFileAsync(update.DownloadUrl, zipPath);
-            ExtractZip(zipPath);
-            CopyFiles();
-            StoreInstalledVersion(update.FileName);
-            RemoveTempFolder();
+            ExtractZip(zipPath, tempFolder);
+            CopyFiles(tempFolder, serverFolder);
+            if (isFirstRun)
+                SetFirstRunServerProperties(serverFolder);
+
+            StoreInstalledVersion(serverFolder, update.FileName);
 
             Console.WriteLine(new string('-', 80));
             Console.WriteLine("\n>> Update complete.\n");
         }
-        catch (Exception exception)
+        catch (Exception exception) when (
+            exception is HttpRequestException or JsonException or IOException or
+                UnauthorizedAccessException or InvalidOperationException or
+                KeyNotFoundException or ArgumentException)
         {
             Console.WriteLine($"Update failed: {exception.Message}");
-            RemoveTempFolder();
+        }
+        finally
+        {
+            RemoveTempFolder(tempFolder);
         }
     }
 
@@ -169,14 +180,6 @@ internal static class Program
             .ToArray();
     }
 
-    private static void ResetTempFolder()
-    {
-        if (Directory.Exists(Config.TempFolder))
-            Directory.Delete(Config.TempFolder, recursive: true);
-
-        Directory.CreateDirectory(Config.TempFolder);
-    }
-
     private static async Task DownloadFileAsync(string url, string savePath)
     {
         Console.WriteLine("> Downloading update...");
@@ -190,31 +193,30 @@ internal static class Program
         await contentStream.CopyToAsync(fileStream);
     }
 
-    private static void ExtractZip(string zipPath)
+    private static void ExtractZip(string zipPath, string tempFolder)
     {
         Console.WriteLine("> Extracting files...");
-        ZipFile.ExtractToDirectory(zipPath, Config.TempFolder, overwriteFiles: true);
-
-        foreach (string fileName in PreserveFiles)
-        {
-            string filePath = Path.Combine(Config.TempFolder, fileName);
-            if (File.Exists(filePath))
-                File.Delete(filePath);
-        }
+        ZipFile.ExtractToDirectory(zipPath, tempFolder, overwriteFiles: true);
     }
 
-    private static void CopyFiles()
+    private static void CopyFiles(string tempFolder, string serverFolder)
     {
         Console.WriteLine("> Copying files...");
 
         foreach (string sourceFile in Directory.EnumerateFiles(
-                     Config.TempFolder, "*", SearchOption.AllDirectories))
+                     tempFolder, "*", SearchOption.AllDirectories))
         {
             if (Path.GetFileName(sourceFile).Equals(Config.DownloadFile, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            string relativePath = Path.GetRelativePath(Config.TempFolder, sourceFile);
-            string destinationFile = Path.Combine(Config.ServerFolder, relativePath);
+            string relativePath = Path.GetRelativePath(tempFolder, sourceFile);
+            string destinationFile = Path.Combine(serverFolder, relativePath);
+            if (PreserveFiles.Contains(relativePath, StringComparer.OrdinalIgnoreCase) &&
+                File.Exists(destinationFile))
+            {
+                continue;
+            }
+
             string? destinationDirectory = Path.GetDirectoryName(destinationFile);
 
             if (!string.IsNullOrEmpty(destinationDirectory))
@@ -224,35 +226,77 @@ internal static class Program
         }
     }
 
-    private static void StoreInstalledVersion(string fileName)
+    private static void StoreInstalledVersion(string serverFolder, string fileName)
     {
-        File.WriteAllText(Config.VersionFile, fileName);
+        File.WriteAllText(Path.Combine(serverFolder, "version.ini"), fileName);
     }
 
-    private static string ReadInstalledVersion()
+    private static string ReadInstalledVersion(string serverFolder)
     {
-        if (!File.Exists(Config.VersionFile))
+        string versionFile = Path.Combine(serverFolder, "version.ini");
+        if (!File.Exists(versionFile))
             return string.Empty;
 
-        return File.ReadAllText(Config.VersionFile).Trim();
+        return File.ReadAllText(versionFile).Trim();
     }
 
-    private static void RemoveTempFolder()
+    private static void SetFirstRunServerProperties(string serverFolder)
     {
-        if (Directory.Exists(Config.TempFolder))
+        string propertiesFile = Path.Combine(serverFolder, "server.properties");
+        var lines = File.Exists(propertiesFile)
+            ? File.ReadAllLines(propertiesFile).ToList()
+            : new List<string>();
+
+        SetProperty(lines, "online-mode", "false");
+        SetProperty(lines, "allow-list", "false");
+        File.WriteAllLines(propertiesFile, lines);
+    }
+
+    private static void SetProperty(List<string> lines, string propertyName, string value)
+    {
+        bool found = false;
+        for (int index = 0; index < lines.Count; index++)
         {
-            Directory.Delete(Config.TempFolder, recursive: true);
-            Console.WriteLine("> Removed temporary directory");
+            string line = lines[index];
+            int separatorIndex = line.IndexOf('=');
+            if (separatorIndex < 0 ||
+                !line[..separatorIndex].Trim().Equals(propertyName, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            lines[index] = $"{propertyName}={value}";
+            found = true;
+        }
+
+        if (!found)
+            lines.Add($"{propertyName}={value}");
+    }
+
+    private static void RemoveTempFolder(string tempFolder)
+    {
+        if (Directory.Exists(tempFolder))
+        {
+            try
+            {
+                Directory.Delete(tempFolder, recursive: true);
+                Console.WriteLine("> Removed temporary directory");
+            }
+            catch (Exception exception) when (
+                exception is IOException or UnauthorizedAccessException)
+            {
+                Console.WriteLine($"Unable to remove temporary directory: {exception.Message}");
+            }
         }
     }
 
-    private static void PrintWelcome()
+    private static void PrintWelcome(string serverFolder, string tempFolder)
     {
-        Console.WriteLine("\n\n\tMinecraft Bedrock server updater");
+        Console.WriteLine("\n\nMinecraft Bedrock server update check");
         Console.WriteLine(new string('-', 80));
         Console.WriteLine($"Platform: {Config.Platform}");
-        Console.WriteLine($"Server directory: {Config.ServerFolder}");
-        Console.WriteLine($"Temporary directory: {Config.TempFolder}");
+        Console.WriteLine($"Server directory: {serverFolder}");
+        Console.WriteLine($"Temporary directory: {tempFolder}");
         Console.WriteLine(new string('-', 80));
     }
 }
