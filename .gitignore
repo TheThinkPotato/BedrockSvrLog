@@ -377,3 +377,7 @@ BedrockSvrLog/app.db
 BedrockSvrLog/app.db
 BedrockSvrLog/app.db
 /.idea
+/BedrockSvrLog/.idea
+
+# Config files
+config.ini
