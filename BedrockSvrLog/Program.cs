@@ -1,7 +1,10 @@
 ﻿using BedrockSvrLog.Data;
 using BedrockSvrLog.Helpers;
+using BedrockSvrLog.Jobs;
 using BedrockSvrLog.Models;
 using BedrockSvrLog.Repositories;
+using Cronos;
+using DotNetEnv;
 using Microsoft.EntityFrameworkCore;
 using System.Diagnostics;
 
@@ -38,6 +41,20 @@ class Program
     private const string SplashText = $"\t{Title} Version {Version}\n\tBy Daniel Lopez.";
     static async Task Main(string[] args)
     {
+        var envFile = Path.Combine(Environment.CurrentDirectory, ".env");
+        if (File.Exists(envFile))
+        {
+            Env.Load(envFile);
+        }
+        else
+        {
+            envFile = Path.Combine(AppContext.BaseDirectory, ".env");
+            if (File.Exists(envFile))
+            {
+                Env.Load(envFile);
+            }
+        }
+
         isLinux = OperatingSystem.IsLinux();
         bedrockServerFolderLocation = Path.GetFullPath(
             isLinux ? bedrockServerFolderLocation.Replace('\\', '/') : bedrockServerFolderLocation);
@@ -55,6 +72,7 @@ class Program
         var _realmRepo = new RealmRepository(MyAppDbContext);
         var _playerKillRepo = new PlayerKillRepository(MyAppDbContext);
         var _playerDeathRepo = new PlayerDeathRepository(MyAppDbContext);
+        var scheduledJobs = ConfigureScheduledJobs();
 
         //Update missing avatars
         await _userRepo.UpdateMissingUserAvatarLinks(new CancellationToken());
@@ -111,6 +129,11 @@ class Program
 
             using var process = new Process { StartInfo = psi };
             process.Start();
+
+            using var schedulerCancellation = new CancellationTokenSource();
+            var schedulerTask = scheduledJobs.Count == 0
+                ? Task.CompletedTask
+                : new CronJobScheduler().RunAsync(scheduledJobs, schedulerCancellation.Token);
 
             // Task to read and log stdout
             var outputTask = Task.Run(async () =>
@@ -215,9 +238,16 @@ class Program
                 }
             });
 
-            await Task.WhenAny(outputTask, errorTask, inputTask);
-
-            process.WaitForExit();
+            try
+            {
+                await Task.WhenAny(outputTask, errorTask, inputTask);
+                process.WaitForExit();
+            }
+            finally
+            {
+                schedulerCancellation.Cancel();
+                await schedulerTask;
+            }
         }
         catch (Exception ex)
         {
@@ -226,6 +256,29 @@ class Program
             Console.WriteLine("Press Enter to exit...");
             Console.ReadLine();
         }
+    }
+
+    private static List<ScheduledJob> ConfigureScheduledJobs()
+    {
+        var jobs = new List<ScheduledJob>();
+        var executable = Environment.GetEnvironmentVariable("UNMINED_MAP_EXECUTABLE");
+        if (string.IsNullOrWhiteSpace(executable))
+        {
+            return jobs;
+        }
+
+        var schedule = CronExpression.Parse(
+            Environment.GetEnvironmentVariable("UNMINED_MAP_CRON") ?? "*/30 * * * *");
+        var arguments = Environment.GetEnvironmentVariable("UNMINED_MAP_ARGUMENTS") ?? string.Empty;
+        var workingDirectory = Environment.GetEnvironmentVariable("UNMINED_MAP_WORKING_DIRECTORY");
+        if (string.IsNullOrWhiteSpace(workingDirectory))
+        {
+            workingDirectory = Path.GetFullPath(bedrockServerFolderLocation);
+        }
+
+        var unminedMapJob = new UnminedMapJob(executable, arguments, workingDirectory);
+        jobs.Add(new ScheduledJob("Unmined web map", schedule, unminedMapJob.ExecuteAsync));
+        return jobs;
     }
 
     public static void underlinedText(string text, char character, int newLines = 0)
