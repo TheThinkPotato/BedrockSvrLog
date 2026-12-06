@@ -5,7 +5,8 @@ namespace BedrockSvrLog.Jobs;
 public sealed record ScheduledJob(
     string Name,
     CronExpression Schedule,
-    Func<CancellationToken, Task> ExecuteAsync);
+    Func<CancellationToken, Task> ExecuteAsync,
+    bool RunOnStartup = false);
 
 public sealed class CronJobScheduler
 {
@@ -16,7 +17,9 @@ public sealed class CronJobScheduler
 
     private static async Task RunJobAsync(ScheduledJob job, CancellationToken cancellationToken)
     {
-        var nextRun = job.Schedule.GetNextOccurrence(DateTimeOffset.UtcNow, TimeZoneInfo.Local);
+        var nextRun = job.RunOnStartup
+            ? DateTimeOffset.UtcNow
+            : job.Schedule.GetNextOccurrence(DateTimeOffset.UtcNow, TimeZoneInfo.Local);
 
         while (nextRun.HasValue && !cancellationToken.IsCancellationRequested)
         {

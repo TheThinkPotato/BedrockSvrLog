@@ -1,12 +1,12 @@
 ﻿using BedrockSvrLog.Data;
 using BedrockSvrLog.Helpers;
 using BedrockSvrLog.Jobs;
-using BedrockSvrLog.Models;
 using BedrockSvrLog.Repositories;
 using Cronos;
 using DotNetEnv;
 using Microsoft.EntityFrameworkCore;
 using System.Diagnostics;
+using System.Text.RegularExpressions;
 
 namespace BedrockSvrLog;
 
@@ -41,18 +41,16 @@ class Program
     private const string SplashText = $"\t{Title} Version {Version}\n\tBy Daniel Lopez.";
     static async Task Main(string[] args)
     {
-        var envFile = Path.Combine(Environment.CurrentDirectory, ".env");
-        if (File.Exists(envFile))
+        var envFile = FindEnvironmentFile(Environment.CurrentDirectory)
+            ?? FindEnvironmentFile(AppContext.BaseDirectory);
+        if (envFile is not null)
         {
+            Console.WriteLine($"Loading environment settings from '{envFile}'.");
             Env.Load(envFile);
         }
         else
         {
-            envFile = Path.Combine(AppContext.BaseDirectory, ".env");
-            if (File.Exists(envFile))
-            {
-                Env.Load(envFile);
-            }
+            Console.WriteLine("No .env file found; using environment variables from the process.");
         }
 
         isLinux = OperatingSystem.IsLinux();
@@ -264,6 +262,7 @@ class Program
         var executable = Environment.GetEnvironmentVariable("UNMINED_MAP_EXECUTABLE");
         if (string.IsNullOrWhiteSpace(executable))
         {
+            Console.WriteLine("Unmined map generation is disabled: UNMINED_MAP_EXECUTABLE is not set.");
             return jobs;
         }
 
@@ -277,8 +276,60 @@ class Program
         }
 
         var unminedMapJob = new UnminedMapJob(executable, arguments, workingDirectory);
-        jobs.Add(new ScheduledJob("Unmined web map", schedule, unminedMapJob.ExecuteAsync));
+        jobs.Add(new ScheduledJob("Unmined web map", schedule, unminedMapJob.ExecuteAsync, RunOnStartup: true));
+        var outputPath = GetArgumentValue(arguments, "--output");
+        if (outputPath is null)
+        {
+            Console.WriteLine("Unmined map output folder could not be determined: --output is missing.");
+        }
+        else
+        {
+            var outputDirectory = Path.IsPathRooted(outputPath)
+                ? Path.GetFullPath(outputPath)
+                : Path.GetFullPath(outputPath, Path.GetFullPath(workingDirectory));
+            Console.WriteLine($"Unmined map generation is enabled and will run on startup. Output folder: '{outputDirectory}'.");
+        }
+
         return jobs;
+    }
+
+    private static string? GetArgumentValue(string arguments, string option)
+    {
+        var match = Regex.Match(
+            arguments,
+            $@"(?:^|\s){Regex.Escape(option)}(?:=|\s+)(?:""([^""]*)""|'([^']*)'|(\S+))");
+
+        if (!match.Success)
+        {
+            return null;
+        }
+
+        for (var group = 1; group <= 3; group++)
+        {
+            if (match.Groups[group].Success)
+            {
+                return match.Groups[group].Value;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? FindEnvironmentFile(string startDirectory)
+    {
+        var directory = new DirectoryInfo(startDirectory);
+        while (directory is not null)
+        {
+            var candidate = Path.Combine(directory.FullName, ".env");
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+
+            directory = directory.Parent;
+        }
+
+        return null;
     }
 
     public static void underlinedText(string text, char character, int newLines = 0)
